@@ -4,6 +4,17 @@ A mobile-first **Progressive Web App** for tracking student attendance at a boar
 
 Built with React 19, TypeScript, and Cloud Firestore. The interface is in Turkish, as the app is used by a Turkish institution.
 
+<!-- SCREENSHOTS — remove this comment and uncomment the block below once the
+     three PNG files exist in docs/screenshots/. Recommended: portrait phone
+     captures, roughly 390x844, under ~300 KB each.
+
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" width="200" alt="Dashboard" />
+  <img src="docs/screenshots/attendance.png" width="200" alt="Attendance entry" />
+  <img src="docs/screenshots/students.png" width="200" alt="Student records" />
+</p>
+-->
+
 ## Features
 
 - **Attendance tracking** — Three session types (study hall, prayer, school) with four states: present, late, absent, and excused
@@ -26,12 +37,45 @@ Built with React 19, TypeScript, and Cloud Firestore. The interface is in Turkis
 | Auth | Firebase Authentication |
 | PWA | vite-plugin-pwa (Workbox) |
 
-## Architecture Notes
+## Architecture
 
-- **Single source of real-time data** — All Firestore `onSnapshot` listeners live in `App.tsx` and flow down as props, so every screen renders from one consistent snapshot instead of opening competing subscriptions.
-- **Atomic batched writes** — Saving attendance uses one query plus a single `writeBatch` rather than a request per student. A 30-student session costs 2 round trips instead of 60.
-- **Soft deletes** — Deletions set an `isDeleted` flag, making destructive actions reversible and protecting against accidental data loss.
-- **Versioned security rules** — Firestore access is restricted in `firestore.rules`, which is committed alongside the code rather than managed only through the console.
+There is no backend service. The client talks to Firestore directly, so the two things that keep it coherent are **where subscriptions live** and **what the security rules allow**. All real-time listeners are opened once in `App.tsx` and flow downward as props; no screen opens its own subscription.
+
+```mermaid
+flowchart TB
+    subgraph Client["React PWA"]
+        GATE["App.tsx — auth gate"]
+        SUBS["onSnapshot listeners<br/>students · attendance"]
+        MEMO["useMemo — derived stats<br/>filters archived records"]
+        PAGES["Dashboard · Attendance · Students<br/>History · Settings"]
+        CACHE[("IndexedDB<br/>persistent cache")]
+    end
+
+    subgraph Firebase
+        AUTH["Firebase Auth"]
+        RULES{{"firestore.rules<br/>UID allowlist"}}
+        FS[("Cloud Firestore")]
+    end
+
+    GATE --> AUTH
+    GATE --> SUBS
+    SUBS --> MEMO
+    MEMO -->|props| PAGES
+    SUBS <-->|realtime| FS
+    PAGES -->|"writeBatch · updateDoc"| FS
+    FS <--> CACHE
+    RULES -.->|"gates every read and write"| FS
+```
+
+### Design decisions worth noting
+
+| Decision | Rationale |
+|---|---|
+| **All listeners in `App.tsx`, never in pages** | Five screens read the same two collections. Per-screen subscriptions would mean duplicate reads and screens disagreeing about state mid-update. One subscription set means every screen renders from the same snapshot, and derived stats are computed once in `useMemo`. |
+| **One `writeBatch` per attendance save** | The first version issued a read plus a write per student, so a 30-student session cost 60 round trips and could half-fail, leaving a session partly recorded. Now a single query loads existing records and one batch commits every change — 2 round trips, and it either fully applies or not at all. |
+| **Soft delete instead of `deleteDoc`** | Deletions here are bulk and irreversible: one mistap on "delete all" could erase a full day of attendance for every student. Writes set an `isDeleted` flag and listeners filter it out, so deletion is visually identical but recoverable through an undo action. |
+| **UID allowlist in security rules** | Rules originally read `allow read, write: if request.auth != null`. Because the Firebase API key ships in the client bundle and the email/password provider is enabled, anyone could have registered an account and gained full access to minors' national ID and guardian phone numbers. Access is now restricted to explicit administrator UIDs. |
+| **Firestore persistent cache** | Attendance is taken in a dormitory where connectivity is unreliable, and a session half-entered is worse than one not started. The cache keeps reads and writes working offline and syncs on reconnect. |
 
 ## Getting Started
 
